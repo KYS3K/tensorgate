@@ -82,7 +82,25 @@ func (h *CompletionsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error(), param)
 		return
 	}
+	tool, err := resolveToolMock(r, req.Stream)
+	if err != nil {
+		param := ""
+		if herr, ok := errors.AsType[*HeaderError](err); ok {
+			param = herr.Header
+		}
+		writeError(w, http.StatusBadRequest, err.Error(), param)
+		return
+	}
 	c := completion{id: "chatcmpl-" + rand.Text(), start: start, model: req.Model}
+	if tool.Calls > 0 {
+		outcome = h.handleToolStream(w, r, cfg, tool, c)
+		if outcome == metrics.OutcomeAborted {
+			// the connection is closed without the end of the response, so the client sees a broken
+			// stream, not a finished one; the deferred RequestDone above still runs
+			panic(http.ErrAbortHandler)
+		}
+		return
+	}
 	if req.Stream {
 		outcome = h.handleStream(w, r, cfg, c)
 		return
@@ -249,6 +267,57 @@ func (h *CompletionsHandler) handleStream(w http.ResponseWriter, r *http.Request
 		return failed(r)
 	}
 	if err := observe(out.Flush()); err != nil {
+		return failed(r)
+	}
+	return metrics.OutcomeCompleted
+}
+
+// handleToolStream is a stream of tool call fragments instead of text (see ToolMock): the role,
+// then the fragments one per chunk, then finish_reason "tool_calls" and [DONE].
+// Fragments are not coalesced: each leaves at once, there are few of them and no hot path to save.
+//
+// TTFT is observed on the first fragment: with no text, the first fragment is the first thing
+// besides the role that a client can act on. TPOT is the time between fragments.
+func (h *CompletionsHandler) handleToolStream(w http.ResponseWriter, r *http.Request, cfg MockConfig, tool ToolMock, c completion) metrics.Outcome {
+	h.metrics.StreamStarted()
+	defer h.metrics.StreamEnded()
+
+	enc := newChunkEncoder(c)
+	sw := sse.NewWriter(w)
+
+	if !sleep(r, cfg.TTFT) {
+		return metrics.OutcomeCanceled
+	}
+	if err := sw.SendData(enc.role("assistant")); err != nil {
+		return failed(r)
+	}
+
+	var last time.Time
+	for i, f := range MockToolFragments(tool.Calls) {
+		if i > 0 && !sleep(r, cfg.TPOT) {
+			return metrics.OutcomeCanceled
+		}
+		if err := sw.SendData(enc.toolCall(f.Index, f.ID, f.Name, []byte(f.Arguments))); err != nil {
+			return failed(r)
+		}
+
+		now := time.Now()
+		if i == 0 {
+			h.metrics.ObserveTTFT(now.Sub(c.start))
+		} else {
+			h.metrics.ObserveTPOT(now.Sub(last))
+		}
+		last = now
+
+		if tool.CutAfter > 0 && i+1 == tool.CutAfter {
+			return metrics.OutcomeAborted
+		}
+	}
+
+	if err := sw.SendData(enc.finish("tool_calls")); err != nil {
+		return failed(r)
+	}
+	if err := sw.SendData(doneData); err != nil {
 		return failed(r)
 	}
 	return metrics.OutcomeCompleted

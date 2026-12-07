@@ -7,10 +7,10 @@ PKG    := ./cmd/tensorgate
 
 .DEFAULT_GOAL := help
 
-.PHONY: help run build bench-build test cover fmt fmt-check vet lint vuln tidy check clean
+.PHONY: help run build bench-build proto proto-check test cover fmt fmt-check vet lint vuln tidy check clean
 
 help: ## list targets
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
 
 # run starts the built binary instead of `go run`, so Ctrl+C/SIGTERM reach the server itself
 # and graceful shutdown exits cleanly instead of through the go run wrapper
@@ -25,6 +25,19 @@ bench-build: ## build linux/amd64 tensorgate + loadgen + mockupstream into bin/ 
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o bin/tensorgate-linux $(PKG)
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o bin/loadgen-linux ./cmd/loadgen
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o bin/mockupstream-linux ./cmd/mockupstream
+
+# the generated *.pb.go files are committed, so building needs no protoc; only changing a .proto does.
+# protoc-gen-go is pinned in go.mod's tool block, so it matches the protobuf runtime we link
+proto: ## regenerate Go code from api/**/*.proto (needs protoc)
+	protoc --plugin=protoc-gen-go=$$(go tool -n protoc-gen-go) --go_out=. --go_opt=paths=source_relative $$(find api -name '*.proto')
+
+# generates into a temp dir and compares, so it works whatever the git state is
+proto-check: ## fail if the committed *.pb.go is not what the .proto files generate (needs protoc)
+	@tmp=$$(mktemp -d); trap 'rm -rf $$tmp' EXIT; \
+	protoc --plugin=protoc-gen-go=$$(go tool -n protoc-gen-go) --go_out=$$tmp --go_opt=paths=source_relative $$(find api -name '*.proto') && \
+	cd $$tmp && for f in $$(find . -name '*.pb.go'); do \
+		cmp -s $$f $(CURDIR)/$$f || { echo "stale: $$f, run make proto"; exit 1; }; \
+	done
 
 test: ## run all tests with the race detector
 	go test -race ./...

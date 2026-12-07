@@ -60,6 +60,31 @@ func (e *chunkEncoder) content(text []byte) []byte {
 	return b
 }
 
+// toolCall encodes a chunk carrying one fragment of a tool call. The first fragment of a call has
+// an id (and a name), and only then the "type" is written; later ones have just the index and a piece
+// of the arguments. The arguments key is always there, even when empty.
+func (e *chunkEncoder) toolCall(index int, id, name string, args []byte) []byte {
+	b := append(e.buf[:0], e.prefix...)
+	b = append(b, `{"tool_calls":[{"index":`...)
+	b = strconv.AppendInt(b, int64(index), 10)
+	if id != "" {
+		b = append(b, `,"id":`...)
+		b = appendJSONString(b, []byte(id))
+		b = append(b, `,"type":"function"`...)
+	}
+	b = append(b, `,"function":{`...)
+	if name != "" {
+		b = append(b, `"name":`...)
+		b = appendJSONString(b, []byte(name))
+		b = append(b, ',')
+	}
+	b = append(b, `"arguments":`...)
+	b = appendJSONString(b, args)
+	b = append(b, `}}]},"finish_reason":null}]}`...)
+	e.buf = b
+	return b
+}
+
 // finish encodes the last chunk: an empty delta and the finish reason
 func (e *chunkEncoder) finish(reason string) []byte {
 	b := append(e.buf[:0], e.prefix...)

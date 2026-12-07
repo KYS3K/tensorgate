@@ -33,6 +33,7 @@ const (
 	OutcomeInvalidRequest Outcome = "invalid_request"
 	OutcomeCanceled       Outcome = "canceled"
 	OutcomeWriteError     Outcome = "write_error"
+	OutcomeAborted        Outcome = "aborted" // the mock cut the stream on purpose (X-Mock-Cut-After)
 )
 
 type AdmissionResult string

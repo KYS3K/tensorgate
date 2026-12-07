@@ -14,6 +14,11 @@
 //	curl -X POST 'localhost:9001/admin/fail?p=0'            # healthy again
 //	kill <pid>                                              # a dead backend
 //
+// Tool calling streams (see PROTOCOL.md) are asked for per request, with headers:
+//
+//	curl -N -H 'X-Mock-Tool-Calls: 2' -d '{"stream":true,"messages":[{"role":"user","content":"hi"}]}' localhost:9001/v1/chat/completions
+//	curl -N -H 'X-Mock-Tool-Calls: 2' -H 'X-Mock-Cut-After: 7' ...    # cut in the middle of the arguments
+//
 // Every response carries X-Upstream: <addr>, so you can see who served it.
 package main
 

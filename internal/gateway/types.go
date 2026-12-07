@@ -57,8 +57,25 @@ type ChunkChoice struct {
 }
 
 type ChunkDelta struct {
-	Role    string `json:"role,omitempty"`
-	Content string `json:"content,omitempty"`
+	Role      string          `json:"role,omitempty"`
+	Content   string          `json:"content,omitempty"`
+	ToolCalls []ChunkToolCall `json:"tool_calls,omitempty"`
+}
+
+// ChunkToolCall is a fragment of a tool call. Only the first fragment of a call has ID, Type and
+// Function.Name; the later ones carry the Index and a piece of Function.Arguments.
+// Fragments of parallel calls are mixed in the stream: a client merges them by Index, not by ID.
+type ChunkToolCall struct {
+	Index    int            `json:"index"`
+	ID       string         `json:"id,omitempty"`
+	Type     string         `json:"type,omitempty"`
+	Function *ChunkFunction `json:"function,omitempty"`
+}
+
+type ChunkFunction struct {
+	Name string `json:"name,omitempty"`
+	// no omitempty: the first fragment of a call has "arguments":"" and clients expect the key
+	Arguments string `json:"arguments"`
 }
 
 // ErrorResponse is the error body OpenAI clients expect

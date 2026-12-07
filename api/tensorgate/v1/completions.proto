@@ -1,0 +1,78 @@
+syntax = "proto3";
+package tensorgate.v1;
+option go_package = "github.com/KYS3K/tensorgate/api/tensorgate/v1;tensorgatev1";
+
+// Completions is the streaming chat contract: the same thing the HTTP /v1/chat/completions SSE
+// endpoint does, as one request and a stream of events.
+//
+// What this contract simplifies compared to the OpenAI chunk JSON:
+//   - one choice (the gateway only ever sends choices[0])
+//   - message content is a plain string, no multimodal parts
+//   - a delta carries one thing: a role, a piece of text or one tool call fragment
+//     (if upstream sends several tool calls in one delta, the converter sends several events in order)
+//
+// Rules for changing this file: never reuse or renumber a field, a removed one goes to `reserved`.
+service Completions {
+  rpc StreamChat(ChatRequest) returns (stream ChatEvent);
+}
+
+message ChatRequest {
+  string model = 1;
+  repeated ChatMessage messages = 2;
+}
+
+message ChatMessage {
+  string role = 1;
+  string content = 2;
+}
+
+// ChatEvent is one item of the stream: a start, then deltas, then a finish.
+// Field numbers 1-15 take a one byte tag, and a delta is sent for every token.
+message ChatEvent {
+  oneof event {
+    Start start = 1;
+    Delta delta = 2;
+    Finish finish = 3;
+  }
+}
+
+// Start is sent once. In the SSE JSON these three are repeated in every chunk.
+message Start {
+  string id = 1;
+  string model = 2;
+  int64 created = 3;
+}
+
+message Delta {
+  oneof kind {
+    string role = 1;
+    string content = 2;
+    ToolCallDelta tool_call = 3;
+  }
+}
+
+// ToolCallDelta is a fragment of a tool call. Only the first fragment of a call has id and name;
+// the rest carry the index and a piece of the arguments JSON. Calls are merged by index, not by id.
+message ToolCallDelta {
+  int32 index = 1;
+  string id = 2;
+  string name = 3;
+  string arguments = 4;
+}
+
+message Finish {
+  FinishReason reason = 1;
+  Usage usage = 2; // a message field: unset means "no usage", unlike zero tokens
+}
+
+message Usage {
+  int32 prompt_tokens = 1;
+  int32 completion_tokens = 2;
+}
+
+enum FinishReason {
+  FINISH_REASON_UNSPECIFIED = 0; // what a sender that forgot to set the reason is read as
+  FINISH_REASON_STOP = 1;
+  FINISH_REASON_LENGTH = 2;
+  FINISH_REASON_TOOL_CALLS = 3;
+}
