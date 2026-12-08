@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"os/signal"
@@ -27,6 +29,13 @@ func main() {
 }
 
 func run(ctx context.Context, cfg config) error {
+	if cfg.grpcAddr != "" && cfg.upstreams != "" {
+		// in front of upstreams it would answer from the built-in mock and not from them
+		return errors.New("-grpc-addr serves the built-in mock and can't be combined with -upstreams")
+	}
+	if cfg.grpcMaxStreams == 0 || cfg.grpcMaxStreams > math.MaxUint32 {
+		return errors.New("-grpc-max-streams must be in 1..4294967295")
+	}
 	m := metrics.New(prometheus.DefaultRegisterer)
 
 	completions, stopCompletions, err := newCompletionsHandler(cfg, m)
@@ -51,7 +60,12 @@ func run(ctx context.Context, cfg config) error {
 	if cfg.pprofAddr != "" {
 		servers = append(servers, newPprofServer(cfg.pprofAddr))
 	}
-	return serve(ctx, servers)
+
+	var grpcSrv *grpcEndpoint
+	if cfg.grpcAddr != "" {
+		grpcSrv = newGRPCEndpoint(cfg.grpcAddr, gateway.NewCompletionsHandler(m), cfg.grpcMaxStreams)
+	}
+	return serve(ctx, servers, grpcSrv)
 }
 
 // chain wraps h in the middlewares so that the first one runs first:

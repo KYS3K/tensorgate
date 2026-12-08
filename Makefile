@@ -29,14 +29,23 @@ bench-build: ## build linux/amd64 tensorgate + loadgen + mockupstream into bin/ 
 # the generated *.pb.go files are committed, so building needs no protoc; only changing a .proto does.
 # protoc-gen-go is pinned in go.mod's tool block, so it matches the protobuf runtime we link
 proto: ## regenerate Go code from api/**/*.proto (needs protoc)
-	protoc --plugin=protoc-gen-go=$$(go tool -n protoc-gen-go) --go_out=. --go_opt=paths=source_relative $$(find api -name '*.proto')
+	protoc --plugin=protoc-gen-go=$$(go tool -n protoc-gen-go) --plugin=protoc-gen-go-grpc=$$(go tool -n protoc-gen-go-grpc) \
+		--go_out=. --go_opt=paths=source_relative --go-grpc_out=. --go-grpc_opt=paths=source_relative \
+		$$(find api -name '*.proto')
+
+# the header line naming the protoc version is not compared: protoc is not pinned, the plugins are
+PROTOC_VERSION_LINE := ^//.*[[:space:]]protoc[[:space:]]+v[0-9]
 
 # generates into a temp dir and compares, so it works whatever the git state is
 proto-check: ## fail if the committed *.pb.go is not what the .proto files generate (needs protoc)
 	@tmp=$$(mktemp -d); trap 'rm -rf $$tmp' EXIT; \
-	protoc --plugin=protoc-gen-go=$$(go tool -n protoc-gen-go) --go_out=$$tmp --go_opt=paths=source_relative $$(find api -name '*.proto') && \
+	protoc --plugin=protoc-gen-go=$$(go tool -n protoc-gen-go) --plugin=protoc-gen-go-grpc=$$(go tool -n protoc-gen-go-grpc) \
+		--go_out=$$tmp --go_opt=paths=source_relative --go-grpc_out=$$tmp --go-grpc_opt=paths=source_relative \
+		$$(find api -name '*.proto') && \
 	cd $$tmp && for f in $$(find . -name '*.pb.go'); do \
-		cmp -s $$f $(CURDIR)/$$f || { echo "stale: $$f, run make proto"; exit 1; }; \
+		grep -Ev '$(PROTOC_VERSION_LINE)' $$f > $$f.got; \
+		grep -Ev '$(PROTOC_VERSION_LINE)' $(CURDIR)/$$f > $$f.want 2>/dev/null && cmp -s $$f.got $$f.want \
+			|| { echo "stale: $$f, run make proto"; exit 1; }; \
 	done
 
 test: ## run all tests with the race detector

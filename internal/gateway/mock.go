@@ -41,23 +41,28 @@ func (e *HeaderError) Error() string {
 }
 
 func (h *CompletionsHandler) resolveConfig(r *http.Request) (MockConfig, error) {
+	return h.resolveConfigFrom(r.Header.Get)
+}
+
+// resolveConfigFrom reads the mock settings through get, so HTTP headers and gRPC metadata share one parser
+func (h *CompletionsHandler) resolveConfigFrom(get func(string) string) (MockConfig, error) {
 	cfg := h.DefaultConfig
 	var err error
 
-	if cfg.TTFT, err = durationHeader(r, "X-Mock-TTFT", cfg.TTFT, minTTFT, maxTTFT); err != nil {
+	if cfg.TTFT, err = durationHeader(get, "X-Mock-TTFT", cfg.TTFT, minTTFT, maxTTFT); err != nil {
 		return MockConfig{}, err
 	}
-	if cfg.TPOT, err = durationHeader(r, "X-Mock-TPOT", cfg.TPOT, minTPOT, maxTPOT); err != nil {
+	if cfg.TPOT, err = durationHeader(get, "X-Mock-TPOT", cfg.TPOT, minTPOT, maxTPOT); err != nil {
 		return MockConfig{}, err
 	}
-	if cfg.Tokens, err = intHeader(r, "X-Mock-Tokens", cfg.Tokens, minTokens, maxTokens); err != nil {
+	if cfg.Tokens, err = intHeader(get, "X-Mock-Tokens", cfg.Tokens, minTokens, maxTokens); err != nil {
 		return MockConfig{}, err
 	}
 	return cfg, nil
 }
 
-func durationHeader(r *http.Request, name string, def, lo, hi time.Duration) (time.Duration, error) {
-	v := r.Header.Get(name)
+func durationHeader(get func(string) string, name string, def, lo, hi time.Duration) (time.Duration, error) {
+	v := get(name)
 	if v == "" {
 		return def, nil
 	}
@@ -76,8 +81,8 @@ func durationHeader(r *http.Request, name string, def, lo, hi time.Duration) (ti
 	return d, nil
 }
 
-func intHeader(r *http.Request, name string, def, lo, hi int) (int, error) {
-	v := r.Header.Get(name)
+func intHeader(get func(string) string, name string, def, lo, hi int) (int, error) {
+	v := get(name)
 	if v == "" {
 		return def, nil
 	}

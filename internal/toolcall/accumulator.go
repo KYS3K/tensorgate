@@ -20,8 +20,9 @@ type Fragment struct {
 }
 
 // Call is a tool call put together from the fragments seen so far.
-// Complete means it has a name and its arguments are valid JSON. Empty arguments are not valid JSON,
-// so a call that was cut off before its first argument byte is not Complete.
+// Complete means it has a name and its arguments are a valid JSON object. Empty arguments are not,
+// so a call that was cut off before its first argument byte is not Complete. Neither is "12": it is
+// valid JSON, but only the prefix of a number that may go on. Complete is not the end of the stream.
 type Call struct {
 	Index     int
 	ID        string
@@ -83,8 +84,14 @@ func (a *Accumulator) Calls() []Call {
 			ID:        e.id,
 			Name:      e.name,
 			Arguments: args,
-			Complete:  e.name != "" && json.Valid([]byte(args)),
+			Complete:  e.name != "" && isObject(args),
 		})
 	}
 	return out
+}
+
+// isObject: tool call arguments are always a JSON object, and a valid scalar can still be a prefix
+func isObject(s string) bool {
+	s = strings.TrimLeft(s, " \t\r\n")
+	return strings.HasPrefix(s, "{") && json.Valid([]byte(s))
 }

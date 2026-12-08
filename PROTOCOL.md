@@ -7,7 +7,7 @@ and is meant to be served over gRPC. This file says what the contract is, how th
 and to a stream that is cut in the middle.
 
 Protobuf is only the serialization. gRPC is protobuf over HTTP/2, and the `service` block of the `.proto` is what gRPC code is generated from.
-Nothing in the serving path uses the contract yet: today the proof is the converter and its tests, see [Keeping the two in sync](#keeping-the-two-in-sync).
+The gateway serves the contract over gRPC next to the HTTP endpoint, see [Over gRPC](#over-grpc); the converter and its tests keep the two shapes equal, see [Keeping the two in sync](#keeping-the-two-in-sync).
 
 ## The contract
 
@@ -66,8 +66,9 @@ What follows from it:
 - **The gateway doesn't merge anything.** It forwards each fragment as it came, in order. The load balancer doesn't parse SSE at all.
 - **A client merges by `index`, not by `id`.** Later fragments have no `id`.
   [internal/toolcall](internal/toolcall) is that merge: `id` and `name` are taken once, the arguments are appended byte for byte
-  (a piece can end inside an escape sequence), and `Complete` means a name and arguments that are valid JSON.
+  (a piece can end inside an escape sequence), and `Complete` means a name and arguments that are a valid JSON object.
   Empty arguments are not complete: a call cut before its first argument byte must not pass for a call without arguments.
+  Neither is `12`: valid JSON, but the start of a number that may go on.
 - **Arguments are not valid JSON until the last piece.** Nobody should parse a call before `Complete`.
 
 ### A stream cut in the middle of the arguments
@@ -81,7 +82,7 @@ If the backend dies after some fragments, the client has calls that are not fini
 - **No made-up ending.** No `finish_reason`, no `[DONE]`. The client sees a broken stream (an unexpected EOF), not a finished one.
 - The request is counted as class `aborted` in `tensorgate_lb_requests_total`, not `2xx`, even though the status was 200.
 
-A client must treat `[DONE]` or a `finish_reason` as the end of a stream, and an EOF without them as an error. A call that is not `Complete` must not be run.
+A client must treat `[DONE]` or a `finish_reason` as the end of a stream, and an EOF without them as an error. A call that is not `Complete` must not be run, and `Complete` alone is not the end: calls are run after `finish_reason: tool_calls`.
 
 ### Mock backend
 
@@ -102,6 +103,51 @@ Cyrillic, quotes and `<`, which are escaped twice on the way.
 The load balancer's TTFT is the first byte of the body, which is the role chunk. The gateway's `tensorgate_ttft_seconds`
 is observed on the first *text* token, and a tool calling stream has none. For such a stream it is observed on the first
 tool call fragment, the first thing besides the role that a client can act on. TPOT is then the gap between fragments.
+
+## Over gRPC
+
+```
+tensorgate -grpc-addr :9000          # the gateway: HTTP on :8080 as before, gRPC on :9000
+mockupstream --grpc-addr :9101       # the mock backend, the same service
+```
+
+Both serve `tensorgate.v1.Completions/StreamChat` with the same mock as the HTTP endpoint
+([internal/gateway/grpc.go](internal/gateway/grpc.go)), and the same validation and metrics: one `tensorgate_requests_total`
+counts requests of both protocols. There is no command line client in the repo; [grpc_test.go](internal/gateway/grpc_test.go)
+is the example of a client.
+
+- **Mock settings** are call metadata, the same names in lowercase: `x-mock-ttft`, `x-mock-tpot`, `x-mock-tokens`,
+  `x-mock-tool-calls`, `x-mock-cut-after`. A wrong value is `INVALID_ARGUMENT`, like a 400 over HTTP.
+- **Same stream.** `TestGRPCAndHTTPStreamsAgree` reads a stream over gRPC and over HTTP, converts the events back to chunks,
+  and they are equal but for the id and the time. This holds for text and for parallel tool calls.
+- **Not the same timing.** gRPC sends a token every TPOT and does no coalescing; there is no burst after a late wakeup.
+  HTTP does both ([internal/sse/coalesce.go](internal/sse/coalesce.go)). HTTP/2 does its own framing.
+
+### Cancel and deadline
+
+Both end the context of the stream on the server, and the handler returns at once, also from the middle of a pause between
+tokens, not at its next send (`TestGRPCClientCancelStopsTheHandler` sleeps 5s between tokens and the handler
+is gone in far less). A client sets the deadline on its context (`context.WithTimeout`) and gRPC sends it along with the call.
+
+- The client sees the difference: `CANCELED` against `DEADLINE_EXCEEDED`.
+- **The server doesn't, so the metrics don't either:** both are `canceled`. When a deadline passes, the client resets the stream itself,
+  and the reset can arrive before the server's own deadline timer fires, so the server's context ends with `Canceled`.
+  A `deadline_exceeded` outcome would be wrong some of the time. If the deadlines have to be counted, count them on the client.
+
+### A cut stream
+
+`X-Mock-Cut-After` over gRPC ends the call with the status `UNAVAILABLE` after K fragments. In gRPC `io.EOF` from `Recv` is the
+only clean end, so a client that reads until `io.EOF` can't mistake a cut stream for a finished one: the same
+rule as "no `[DONE]` means broken" over SSE, but the protocol enforces it. The outcome is `aborted`.
+
+`UNAVAILABLE` is what the mock returns. A real cut can end with another code (`INTERNAL` after an HTTP/2 reset, for one),
+so a client treats any error from `Recv` as a broken stream, not only `UNAVAILABLE`. And `UNAVAILABLE` is the code retry
+wrappers usually retry: gRPC's own retry never repeats a call after its first message, a hand-written wrapper may.
+
+### Shutdown
+
+On SIGTERM the gRPC server stops at once and cuts the open streams, like the HTTP server does with its SSE streams: a stream
+can run for minutes and waiting for each to finish would hold the shutdown. A client sees `UNAVAILABLE`.
 
 ## Size
 
@@ -136,4 +182,5 @@ The chunk structs and the `.proto` are two hand-written descriptions of one stre
 ## Not covered
 
 More than one choice (`n > 1`), multimodal content, `usage` in a stream, `content_filter` and other finish reasons, tool types other than
-`function`. The converter and the contract are not connected to a server yet: that is the gRPC step.
+`function`. gRPC has no admission control (the rate limit and the stream limit are HTTP middlewares), only a limit of
+streams per connection (`-grpc-max-streams`, 100), and the load balancer does not speak gRPC: `-grpc-addr` can't be combined with `-upstreams`.

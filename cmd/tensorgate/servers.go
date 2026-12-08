@@ -9,7 +9,10 @@ import (
 	"net/http/pprof"
 	"time"
 
+	tgv1 "github.com/KYS3K/tensorgate/api/tensorgate/v1"
+	"github.com/KYS3K/tensorgate/internal/gateway"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"google.golang.org/grpc"
 )
 
 func newAPIServer(h http.Handler) *http.Server {
@@ -56,12 +59,18 @@ func newPprofServer(addr string) *http.Server {
 }
 
 // serve runs all servers until ctx is cancelled (then shuts them down) or one of them fails to start
-func serve(ctx context.Context, servers []*http.Server) error {
-	errc := make(chan error, len(servers))
+func serve(ctx context.Context, servers []*http.Server, g *grpcEndpoint) error {
+	errc := make(chan error, len(servers)+1)
 	for _, srv := range servers {
 		go func() {
 			log.Printf("listening on %s", srv.Addr)
 			errc <- srv.ListenAndServe()
+		}()
+	}
+	if g != nil {
+		go func() {
+			log.Printf("listening on %s (gRPC)", g.addr)
+			errc <- g.listenAndServe()
 		}()
 	}
 
@@ -73,6 +82,10 @@ func serve(ctx context.Context, servers []*http.Server) error {
 	}
 
 	log.Print("shutting down")
+	// gRPC first: its stop is instant, and it must not wait for the HTTP shutdown timeout below
+	if g != nil {
+		g.shutdown()
+	}
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	// if API shuts down first metrics still can be collected
@@ -81,10 +94,47 @@ func serve(ctx context.Context, servers []*http.Server) error {
 			log.Printf("shutdown %s: %v", srv.Addr, err)
 		}
 	}
-	for range servers {
-		if err := <-errc; !errors.Is(err, http.ErrServerClosed) {
+	// http servers report ErrServerClosed and the gRPC server nil: both mean a clean stop
+	n := len(servers)
+	if g != nil {
+		n++
+	}
+	for range n {
+		if err := <-errc; err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Print(err)
 		}
 	}
 	return nil
+}
+
+// grpcEndpoint is the gRPC server and the address it listens on
+type grpcEndpoint struct {
+	addr string
+	srv  *grpc.Server
+}
+
+// maxStreams is per connection: grpc-go has no limit by default, and admission control is HTTP only
+func newGRPCEndpoint(addr string, h *gateway.CompletionsHandler, maxStreams uint) *grpcEndpoint {
+	srv := grpc.NewServer(grpc.MaxConcurrentStreams(uint32(maxStreams)))
+	tgv1.RegisterCompletionsServer(srv, gateway.NewGRPCCompletions(h))
+	return &grpcEndpoint{addr: addr, srv: srv}
+}
+
+func (g *grpcEndpoint) listenAndServe() error {
+	lis, err := net.Listen("tcp", g.addr)
+	if err != nil {
+		return err
+	}
+	// nil after Stop; ErrServerStopped when Stop came first, on a signal right at the start
+	if err := g.srv.Serve(lis); !errors.Is(err, grpc.ErrServerStopped) {
+		return err
+	}
+	return nil
+}
+
+// shutdown stops the server and cuts the open streams at once, like the HTTP API server does with its SSE
+// streams (see newAPIServer): a stream can run for minutes, and waiting for each one to finish on its own
+// would hold the whole shutdown. Cutting cancels the contexts of the handlers, so they return.
+func (g *grpcEndpoint) shutdown() {
+	g.srv.Stop()
 }

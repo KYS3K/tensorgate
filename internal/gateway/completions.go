@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -58,19 +59,12 @@ func (h *CompletionsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if len(req.Messages) == 0 {
-		writeError(w, http.StatusBadRequest, "messages must be a non-empty array", "messages")
-		return
-	}
-	for i, m := range req.Messages {
-		if m.Role == "" {
-			writeError(w, http.StatusBadRequest, "message is missing role", fmt.Sprintf("messages[%d].role", i))
-			return
-		}
-	}
-
 	if req.Model == "" {
 		req.Model = defaultModel
+	}
+	if ferr := validateMessages(len(req.Messages), func(i int) string { return req.Messages[i].Role }); ferr != nil {
+		writeError(w, http.StatusBadRequest, ferr.Error(), ferr.param)
+		return
 	}
 
 	cfg, err := h.resolveConfig(r)
@@ -108,6 +102,27 @@ func (h *CompletionsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	outcome = h.handleNonStream(w, r, cfg, c)
 }
 
+// fieldError is a request field that fails validation; param is where it is, as OpenAI errors say it
+type fieldError struct {
+	param  string
+	reason string
+}
+
+func (e *fieldError) Error() string { return e.param + ": " + e.reason }
+
+// validateMessages is what both protocols require of the messages
+func validateMessages(n int, role func(int) string) *fieldError {
+	if n == 0 {
+		return &fieldError{"messages", "must be a non-empty array"}
+	}
+	for i := range n {
+		if role(i) == "" {
+			return &fieldError{fmt.Sprintf("messages[%d].role", i), "message is missing role"}
+		}
+	}
+	return nil
+}
+
 func modelLabel(model string) string {
 	if model == defaultModel {
 		return model
@@ -133,6 +148,11 @@ func appendMockToken(b []byte, i int) []byte {
 }
 
 func sleep(r *http.Request, d time.Duration) bool {
+	return sleepCtx(r.Context(), d)
+}
+
+// sleepCtx waits d and reports false if ctx ends first
+func sleepCtx(ctx context.Context, d time.Duration) bool {
 	if d <= 0 {
 		return true
 	}
@@ -140,7 +160,7 @@ func sleep(r *http.Request, d time.Duration) bool {
 	defer t.Stop()
 
 	select {
-	case <-r.Context().Done():
+	case <-ctx.Done():
 		return false
 	case <-t.C:
 		return true

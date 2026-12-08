@@ -28,7 +28,7 @@ import (
 //	func (a *Accumulator) Add(f Fragment)
 //	func (a *Accumulator) Calls() []Call // every call seen so far, ordered by Index
 //
-// A call is Complete when it has a name and its arguments are valid JSON (encoding/json.Valid).
+// A call is Complete when it has a name and its arguments are a valid JSON object.
 // Empty arguments are not valid JSON, so they are not complete: a call that was cut off before
 // its first argument byte must not be taken for a call without arguments.
 // The accumulator does not know when the stream ends, it only says what it has right now.
@@ -146,6 +146,8 @@ func TestCutOffCallsAreNotComplete(t *testing.T) {
 		{"right after the opening brace", []Fragment{first(0, "c", "f", ``), piece(0, `{`)}},
 		{"before any argument byte", []Fragment{first(0, "c", "f", ``)}},
 		{"in the middle of a key", []Fragment{first(0, "c", "f", ``), piece(0, `{"ci`)}},
+		{"a number that may go on", []Fragment{first(0, "c", "f", ``), piece(0, `12`)}},
+		{"a valid scalar", []Fragment{first(0, "c", "f", `true`)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := accumulate(tc.frags...)

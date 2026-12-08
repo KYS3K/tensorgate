@@ -14,6 +14,9 @@
 //	curl -X POST 'localhost:9001/admin/fail?p=0'            # healthy again
 //	kill <pid>                                              # a dead backend
 //
+// With --grpc-addr it also serves the same mock over gRPC (see PROTOCOL.md); the admin, delay and fail
+// settings above apply to HTTP only.
+//
 // Tool calling streams (see PROTOCOL.md) are asked for per request, with headers:
 //
 //	curl -N -H 'X-Mock-Tool-Calls: 2' -d '{"stream":true,"messages":[{"role":"user","content":"hi"}]}' localhost:9001/v1/chat/completions
@@ -28,6 +31,7 @@ import (
 	"flag"
 	"log"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -37,9 +41,11 @@ import (
 	"syscall"
 	"time"
 
+	tgv1 "github.com/KYS3K/tensorgate/api/tensorgate/v1"
 	"github.com/KYS3K/tensorgate/internal/gateway"
 	"github.com/KYS3K/tensorgate/internal/metrics"
 	"github.com/prometheus/client_golang/prometheus"
+	"google.golang.org/grpc"
 )
 
 type upstream struct {
@@ -55,6 +61,7 @@ func main() {
 	delay := flag.Duration("delay", 0, "latency added to every request (health checks included)")
 	healthStatus := flag.Int("health-status", http.StatusOK, "initial status of /healthz")
 	failRate := flag.Float64("fail-rate", 0, "share of completions (0..1) that fail with -fail-status; /healthz is not affected")
+	grpcAddr := flag.String("grpc-addr", "", `gRPC listen address, e.g. ":9101"; "" disables it. Serves the same mock over the protobuf contract (PROTOCOL.md); the admin, delay and fail settings apply to HTTP only`)
 	failStatus := flag.Int("fail-status", http.StatusBadGateway, "status of a failed completion, 0 cuts the connection")
 	flag.Parse()
 
@@ -68,6 +75,9 @@ func main() {
 	defer stop()
 
 	srv := &http.Server{Addr: *addr, Handler: u.routes()}
+	if *grpcAddr != "" {
+		serveGRPC(ctx, *grpcAddr)
+	}
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -183,4 +193,27 @@ func (u *upstream) setFail(w http.ResponseWriter, r *http.Request) {
 	u.failStatus.Store(int32(status))
 	log.Printf("completions now fail with p=%v status=%d", p, status)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// serveGRPC serves the same mock over the protobuf contract until ctx ends. A mock needs no graceful stop:
+// open streams are cut, which is also what a dying backend does.
+func serveGRPC(ctx context.Context, addr string) {
+	lis, err := net.Listen("tcp", addr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	mock := gateway.NewCompletionsHandler(metrics.New(prometheus.NewRegistry()))
+	srv := grpc.NewServer()
+	tgv1.RegisterCompletionsServer(srv, gateway.NewGRPCCompletions(mock))
+
+	go func() {
+		<-ctx.Done()
+		srv.Stop()
+	}()
+	go func() {
+		log.Printf("mockupstream gRPC listening on %s", addr)
+		if err := srv.Serve(lis); err != nil {
+			log.Print(err)
+		}
+	}()
 }

@@ -55,6 +55,9 @@ func TestCompletionsMetricsRequests(t *testing.T) {
 			`{model="tensorgate-mock-v0",outcome="completed",stream="false"}`},
 		{"invalid JSON", `{bad`, nil, false,
 			`{model="other",outcome="invalid_request",stream="false"}`},
+		// an empty model is the default model, as over gRPC, so a rejected request is not "other"
+		{"invalid messages", `{"stream":true,"messages":[]}`, nil, false,
+			`{model="tensorgate-mock-v0",outcome="invalid_request",stream="true"}`},
 		{"invalid header", `{"stream":true,` + hiMessages + `}`, map[string]string{"X-Mock-TPOT": "0"}, false,
 			`{model="tensorgate-mock-v0",outcome="invalid_request",stream="true"}`},
 		// the model name comes from the client and must not become a label value

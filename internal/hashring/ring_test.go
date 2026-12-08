@@ -376,7 +376,7 @@ func BenchmarkGetBounded(b *testing.B) {
 
 func TestChain(t *testing.T) {
 	a, b := []byte("block one"), []byte("block two")
-	if Chain(1, a) != Chain(1, a) {
+	if x, y := Chain(1, a), Chain(1, a); x != y {
 		t.Fatal("not deterministic")
 	}
 	if Chain(1, a) == Chain(2, a) {

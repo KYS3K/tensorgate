@@ -32,19 +32,23 @@ const (
 )
 
 func resolveToolMock(r *http.Request, stream bool) (ToolMock, error) {
+	return resolveToolMockFrom(r.Header.Get, stream)
+}
+
+func resolveToolMockFrom(get func(string) string, stream bool) (ToolMock, error) {
 	var tm ToolMock
 	var err error
-	if tm.Calls, err = intHeader(r, "X-Mock-Tool-Calls", 0, 0, maxMockToolCalls); err != nil {
+	if tm.Calls, err = intHeader(get, "X-Mock-Tool-Calls", 0, 0, maxMockToolCalls); err != nil {
 		return ToolMock{}, err
 	}
-	if tm.CutAfter, err = intHeader(r, "X-Mock-Cut-After", 0, 0, maxMockCutAfter); err != nil {
+	if tm.CutAfter, err = intHeader(get, "X-Mock-Cut-After", 0, 0, maxMockCutAfter); err != nil {
 		return ToolMock{}, err
 	}
 	if tm.Calls > 0 && !stream {
-		return ToolMock{}, &HeaderError{"X-Mock-Tool-Calls", r.Header.Get("X-Mock-Tool-Calls"), "needs a streaming request"}
+		return ToolMock{}, &HeaderError{"X-Mock-Tool-Calls", get("X-Mock-Tool-Calls"), "needs a streaming request"}
 	}
 	if tm.CutAfter > 0 && tm.Calls == 0 {
-		return ToolMock{}, &HeaderError{"X-Mock-Cut-After", r.Header.Get("X-Mock-Cut-After"), "needs X-Mock-Tool-Calls"}
+		return ToolMock{}, &HeaderError{"X-Mock-Cut-After", get("X-Mock-Cut-After"), "needs X-Mock-Tool-Calls"}
 	}
 	return tm, nil
 }

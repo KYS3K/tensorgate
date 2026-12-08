@@ -9,8 +9,10 @@ import (
 )
 
 type config struct {
-	pprofAddr     string
-	flushInterval time.Duration
+	pprofAddr      string
+	grpcAddr       string
+	grpcMaxStreams uint
+	flushInterval  time.Duration
 
 	// admission control is off by default so the benchmarks in BENCHMARKS.md measure the bare gateway
 	admissionOn bool
@@ -27,6 +29,10 @@ func parseFlags() config {
 	var c config
 
 	flag.StringVar(&c.pprofAddr, "pprof", "127.0.0.1:6060", `pprof listen address, "" disables it`)
+	flag.StringVar(&c.grpcAddr, "grpc-addr", "",
+		`gRPC listen address, e.g. ":9000"; "" disables it. Serves the built-in mock over the protobuf contract (PROTOCOL.md), so it can't be combined with -upstreams`)
+	flag.UintVar(&c.grpcMaxStreams, "grpc-max-streams", 100,
+		"concurrent gRPC streams on one client connection; the admission flags don't apply to gRPC")
 	flag.DurationVar(&c.flushInterval, "flush-interval", 100*time.Millisecond,
 		"batch each stream's tokens into at most one write per interval, 0 writes every token at once")
 

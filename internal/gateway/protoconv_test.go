@@ -152,9 +152,17 @@ func TestProtoSplitsAChunkThatCarriesSeveralThings(t *testing.T) {
 	}
 
 	// the start goes out once per stream, not once per chunk
-	evs, _ = to.Events(ChatCompletionChunk{Choices: []ChunkChoice{{Delta: ChunkDelta{Content: "x"}}}})
+	next := ChatCompletionChunk{ID: ch.ID, Model: ch.Model, Created: ch.Created,
+		Choices: []ChunkChoice{{Delta: ChunkDelta{Content: "x"}}}}
+	evs, _ = to.Events(next)
 	if len(evs) != 1 || evs[0].GetDelta() == nil {
 		t.Fatalf("second chunk gave %v, want only a delta", evs)
+	}
+
+	// the Start carries them once, so a change would be lost on the way
+	next.Model = "other"
+	if evs, err := to.Events(next); err == nil {
+		t.Fatalf("a chunk with another model gave %v, want an error", evs)
 	}
 }
 

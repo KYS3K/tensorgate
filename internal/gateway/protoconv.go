@@ -36,26 +36,37 @@ var (
 )
 
 // ChunkToEvents converts the chunks of one stream, in order, into events.
-// The first chunk also yields a Start: id, model and created are sent once, not in every chunk.
+// The first chunk also yields a Start: id, model and created are sent once, not in every chunk,
+// so a later chunk that changes them is an error.
 type ChunkToEvents struct {
 	started bool
+	id      string
+	model   string
+	created int64
 }
 
 // Events returns the events for one chunk, in the order a client must apply them: the start (first
 // chunk only), then what the delta carries (role, text, tool call fragments), then the finish.
 // The contract says a delta carries one thing, so a chunk that carries several becomes several events.
 func (c *ChunkToEvents) Events(ch ChatCompletionChunk) ([]*tgv1.ChatEvent, error) {
-	if len(ch.Choices) != 1 || ch.Choices[0].Index != 0 {
+	if len(ch.Choices) != 1 {
 		return nil, fmt.Errorf("chunk has %d choices, the contract carries only choices[0]", len(ch.Choices))
 	}
 	choice := ch.Choices[0]
+	if choice.Index != 0 {
+		return nil, fmt.Errorf("chunk carries choices[%d], the contract carries only choices[0]", choice.Index)
+	}
 
 	var evs []*tgv1.ChatEvent
 	if !c.started {
 		c.started = true
+		c.id, c.model, c.created = ch.ID, ch.Model, ch.Created
 		evs = append(evs, &tgv1.ChatEvent{Event: &tgv1.ChatEvent_Start{Start: &tgv1.Start{
 			Id: ch.ID, Model: ch.Model, Created: ch.Created,
 		}}})
+	} else if ch.ID != c.id || ch.Model != c.model || ch.Created != c.created {
+		return nil, fmt.Errorf("chunk of %q/%q/%d in the stream of %q/%q/%d: the start is sent once",
+			ch.ID, ch.Model, ch.Created, c.id, c.model, c.created)
 	}
 
 	d := choice.Delta
