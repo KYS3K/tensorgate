@@ -10,6 +10,7 @@ import (
 	"time"
 
 	tgv1 "github.com/KYS3K/tensorgate/api/tensorgate/v1"
+	"github.com/KYS3K/tensorgate/internal/admin"
 	"github.com/KYS3K/tensorgate/internal/gateway"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"google.golang.org/grpc"
@@ -54,6 +55,18 @@ func newPprofServer(addr string) *http.Server {
 	return &http.Server{
 		Addr:              addr,
 		Handler:           mux,
+		ReadHeaderTimeout: 2 * time.Second,
+	}
+}
+
+// the admin API only reads, see internal/admin; like pprof it is meant for loopback
+func newAdminServer(addr string, src admin.Source) *http.Server {
+	if !isLoopback(addr) {
+		log.Printf("warning: -admin-addr %q is not a loopback address, and the admin API has no authentication", addr)
+	}
+	return &http.Server{
+		Addr:              addr,
+		Handler:           admin.NewHandler(src),
 		ReadHeaderTimeout: 2 * time.Second,
 	}
 }
@@ -137,4 +150,17 @@ func (g *grpcEndpoint) listenAndServe() error {
 // would hold the whole shutdown. Cutting cancels the contexts of the handlers, so they return.
 func (g *grpcEndpoint) shutdown() {
 	g.srv.Stop()
+}
+
+// isLoopback: ":6061" listens on every interface, so only an explicit loopback host counts
+func isLoopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }

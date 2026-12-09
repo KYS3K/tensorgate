@@ -10,6 +10,7 @@ import (
 
 type config struct {
 	pprofAddr      string
+	adminAddr      string
 	grpcAddr       string
 	grpcMaxStreams uint
 	flushInterval  time.Duration
@@ -29,6 +30,8 @@ func parseFlags() config {
 	var c config
 
 	flag.StringVar(&c.pprofAddr, "pprof", "127.0.0.1:6060", `pprof listen address, "" disables it`)
+	flag.StringVar(&c.adminAddr, "admin-addr", "",
+		`read-only admin listen address, e.g. "127.0.0.1:6061"; "" disables it. Shows upstream state and the last requests, for cmd/tensorgate-mcp; needs -upstreams, has no authentication, keep it on loopback`)
 	flag.StringVar(&c.grpcAddr, "grpc-addr", "",
 		`gRPC listen address, e.g. ":9000"; "" disables it. Serves the built-in mock over the protobuf contract (PROTOCOL.md), so it can't be combined with -upstreams`)
 	flag.UintVar(&c.grpcMaxStreams, "grpc-max-streams", 100,

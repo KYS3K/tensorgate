@@ -92,8 +92,8 @@ func (p *Pool) eject(b *Backend) {
 	p.ejectMu.Lock()
 	defer p.ejectMu.Unlock()
 	if p.mayEject(b) {
-		b.alive.Store(false)
-		log.Printf("lb: upstream %s is dead: %d requests in a row failed", b.URL.Host, b.failThreshold)
+		b.markDead(passiveReason(b.failThreshold))
+		log.Printf("lb: upstream %s is dead: %s", b.URL.Host, b.dead.Load().reason)
 	}
 }
 

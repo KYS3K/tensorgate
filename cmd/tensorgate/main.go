@@ -33,12 +33,15 @@ func run(ctx context.Context, cfg config) error {
 		// in front of upstreams it would answer from the built-in mock and not from them
 		return errors.New("-grpc-addr serves the built-in mock and can't be combined with -upstreams")
 	}
+	if cfg.adminAddr != "" && cfg.upstreams == "" {
+		return errors.New("-admin-addr shows the state of the upstreams, there are none without -upstreams")
+	}
 	if cfg.grpcMaxStreams == 0 || cfg.grpcMaxStreams > math.MaxUint32 {
 		return errors.New("-grpc-max-streams must be in 1..4294967295")
 	}
 	m := metrics.New(prometheus.DefaultRegisterer)
 
-	completions, stopCompletions, err := newCompletionsHandler(cfg, m)
+	completions, source, stopCompletions, err := newCompletionsHandler(cfg, m)
 	if err != nil {
 		return err
 	}
@@ -59,6 +62,10 @@ func run(ctx context.Context, cfg config) error {
 	servers := []*http.Server{newAPIServer(mux), newMetricsServer()}
 	if cfg.pprofAddr != "" {
 		servers = append(servers, newPprofServer(cfg.pprofAddr))
+	}
+
+	if cfg.adminAddr != "" {
+		servers = append(servers, newAdminServer(cfg.adminAddr, source))
 	}
 
 	var grpcSrv *grpcEndpoint

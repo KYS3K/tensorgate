@@ -3,12 +3,14 @@ package lb
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"sync/atomic"
+	"time"
 )
 
 type Backend struct {
@@ -17,6 +19,7 @@ type Backend struct {
 	inFlight      atomic.Int64
 	alive         atomic.Bool
 	passiveFails  atomic.Int32
+	dead          atomic.Pointer[deadInfo] // why and since when it is not alive, see markDead
 	transport     *http.Transport
 	proxy         *httputil.ReverseProxy
 	failThreshold int
@@ -111,7 +114,7 @@ func (b *Backend) Alive() bool {
 }
 
 func (b *Backend) kill() {
-	b.alive.Store(false)
+	b.markDead("health probes keep failing")
 	log.Printf("lb: upstream %s is dead: health probes keep failing", b.URL.Host)
 }
 
@@ -131,10 +134,54 @@ func (b *Backend) onFail() {
 		return
 	}
 	if b.pool == nil {
-		b.alive.Store(false)
+		b.markDead(passiveReason(b.failThreshold))
 		return
 	}
 	b.pool.eject(b)
+}
+
+type deadInfo struct {
+	reason string
+	since  time.Time
+}
+
+func passiveReason(threshold int) string {
+	return fmt.Sprintf("%d requests in a row failed", threshold)
+}
+
+// markDead takes b out of rotation and remembers why. The reason is stored first: whoever sees
+// the backend dead then finds it.
+func (b *Backend) markDead(reason string) {
+	b.dead.Store(&deadInfo{reason: reason, since: time.Now()})
+	b.alive.Store(false)
+}
+
+// ReplicaState is a snapshot of one upstream.
+type ReplicaState struct {
+	Name         string
+	URL          string // without credentials
+	Alive        bool
+	InFlight     int64
+	PassiveFails int32 // failed real requests in a row, reset by a success
+	DeadReason   string
+	DeadSince    time.Time
+}
+
+func (b *Backend) state() ReplicaState {
+	s := ReplicaState{
+		Name:         b.Name,
+		URL:          b.URL.Redacted(),
+		Alive:        b.Alive(),
+		InFlight:     b.InFlight(),
+		PassiveFails: b.passiveFails.Load(),
+	}
+	if !s.Alive {
+		s.DeadReason = "unknown" // set by a test, or a resurrect that raced with us
+		if d := b.dead.Load(); d != nil {
+			s.DeadReason, s.DeadSince = d.reason, d.since
+		}
+	}
+	return s
 }
 
 func (b *Backend) HealthPathURL() string {
